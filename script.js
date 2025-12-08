@@ -6,16 +6,67 @@ document.addEventListener('DOMContentLoaded', () => {
     const startGameButton = document.getElementById('start-game-button');
     const colorButtons = document.querySelectorAll('.color-button');
     
-    // Configurazione Audio
-    const getAudio = (id) => document.getElementById(id);
-    const sounds = {
-        beep: getAudio('beep-sound'),
-        ding: getAudio('ding-sound'),
-        crash: getAudio('crash-sound'),
-        bell: getAudio('bell-sound')
-    };
+    // --- WEB AUDIO API SETUP (La soluzione per Android) ---
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioContext();
     
-    // Variabili di stato
+    const soundAssets = {
+        beep: { url: 'beep.mp3', buffer: null },
+        ding: { url: 'ding.mp3', buffer: null },
+        crash: { url: 'crash.mp3', buffer: null },
+        bell: { url: 'bell.mp3', buffer: null }
+    };
+
+    // Carica tutti i suoni in memoria all'avvio
+    async function loadAllSounds() {
+        for (const [key, asset] of Object.entries(soundAssets)) {
+            try {
+                const response = await fetch(asset.url);
+                const arrayBuffer = await response.arrayBuffer();
+                const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+                asset.buffer = audioBuffer;
+            } catch (e) {
+                console.error(`Errore caricamento ${key}:`, e);
+            }
+        }
+    }
+    
+    // Avvia il caricamento subito
+    loadAllSounds();
+
+    // Funzione per riprodurre il suono dal buffer di memoria
+    function playSound(name) {
+        // Se il contesto è sospeso (comune su Android), riavvialo
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume();
+        }
+        
+        const asset = soundAssets[name];
+        if (asset && asset.buffer) {
+            const source = audioCtx.createBufferSource();
+            source.buffer = asset.buffer;
+            source.connect(audioCtx.destination);
+            source.start(0);
+        }
+    }
+
+    // Sblocco audio su interazione utente (Cruciale per Android)
+    function unlockAudioContext() {
+        if (audioCtx.state === 'suspended') {
+            audioCtx.resume().then(() => {
+                // Riproduci un silenzio impercettibile per "scaldare" il motore audio
+                const buffer = audioCtx.createBuffer(1, 1, 22050);
+                const source = audioCtx.createBufferSource();
+                source.buffer = buffer;
+                source.connect(audioCtx.destination);
+                source.start(0);
+            });
+        }
+    }
+
+    // --- FINE SETUP AUDIO ---
+
+    // Variabili di stato gioco
     let countdownInterval = null; 
     const colorToBtnId = { 'Rosso': 'btn-red', 'Verde': 'btn-green', 'Blu': 'btn-blue' };
     const COLORS = ['Rosso', 'Verde', 'Blu'];
@@ -26,61 +77,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const FAIL_KEY = "2202";            
     const MAX_ROUNDS = 5;           
     const FIXED_TIME_MS = 3000; 
-    const PATTERN_LENGTHS = [3, 3, 4, 4, 5]; 
+    const PATTERN_LENGTHS = [3, 3, 4, 5, 6]; 
 
     let requiredPattern = [];
     let userAttempt = [];
     let gameActive = false;
     let roundsLeft = MAX_ROUNDS; 
     let successCount = 0;               
-    let isAudioUnlocked = false; // Flag per evitare sblocchi multipli
-
-    // --- FUNZIONI UTILI ---
-
-    function playSound(name) {
-        try {
-            const sound = sounds[name];
-            if (sound) {
-                // Se è già in riproduzione, riavvolgilo
-                sound.currentTime = 0;
-                const playPromise = sound.play();
-                if (playPromise !== undefined) {
-                    playPromise.catch(e => {
-                        // console.log("Errore riproduzione:", e);
-                    });
-                }
-            }
-        } catch (e) {}
-    }
 
     function triggerHapticFeedback() {
         if (navigator.vibrate) navigator.vibrate(50); 
-    }
-    
-    /**
-     * TRUCCO PER ANDROID:
-     * Riproduce tutti i suoni a volume 0 o muto appena si tocca il pulsante.
-     * Questo dice al browser: "L'utente ha autorizzato questi suoni".
-     */
-    function forceUnlockAudio() {
-        if(isAudioUnlocked) return; // Fallo solo una volta
-        
-        triggerHapticFeedback();
-
-        Object.values(sounds).forEach(sound => {
-            if(sound) {
-                // Usa muted = true invece di volume 0 per compatibilità migliore
-                sound.muted = true; 
-                sound.play().then(() => {
-                    sound.pause();
-                    sound.currentTime = 0;
-                    sound.muted = false; // Riattiva l'audio per dopo
-                }).catch(e => {
-                    console.log("Unlock fallito per un suono:", e);
-                });
-            }
-        });
-        isAudioUnlocked = true;
     }
     
     function startCountdownBeeps(limitMs) {
@@ -89,7 +95,6 @@ document.addEventListener('DOMContentLoaded', () => {
         const intervalDuration = limitMs / (totalBeeps - 1);
         let beepsLeft = totalBeeps;
         
-        // Primo beep immediato
         playSound('beep');
         beepsLeft--;
 
@@ -144,8 +149,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function startGame() {
-        // Chiamiamo unlock anche qui per sicurezza
-        forceUnlockAudio();
+        unlockAudioContext(); // Assicurati che l'audio sia attivo
 
         if (roundsLeft <= 0) { checkEndState(); return; }
 
@@ -177,6 +181,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const failTimer = setTimeout(() => handleLoss(true), limitMs); 
 
                 colorButtons.forEach(btn => {
+                    // Reset listener per evitare duplicati
                     btn.onclick = (e) => {
                         if(!gameActive) return;
                         flashInputButton(btn);
@@ -184,6 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         const color = btn.dataset.color;
                         if (color === requiredPattern[userAttempt.length]) {
                             userAttempt.push(color);
+                            // Sequenza completata
                             if (userAttempt.length === requiredPattern.length) {
                                 clearTimeout(failTimer); 
                                 handleWin();
@@ -249,18 +255,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- EVENT LISTENERS ---
 
     if(startGameButton) {
-        // Aggiungiamo il listener 'touchstart' specificamente per sbloccare l'audio PRIMA di tutto
-        startGameButton.addEventListener('touchstart', () => {
-            forceUnlockAudio();
-        }, { passive: false });
-
+        // Sblocca l'audio appena si tocca il pulsante Start
+        startGameButton.addEventListener('touchstart', unlockAudioContext, { passive: false });
         startGameButton.addEventListener('click', startGame);
-        
-        // Fallback per touch se il click ritarda
-        startGameButton.addEventListener('touchend', (e) => {
-            e.preventDefault(); // Previene il doppio firing con click
-            startGame();
-        });
     }
 
     // Supporto touch reattivo per i colori
@@ -268,6 +265,6 @@ document.addEventListener('DOMContentLoaded', () => {
         btn.addEventListener('touchstart', (e) => {
             e.preventDefault(); 
             btn.click();
-        });
+        }, { passive: false });
     });
 });
