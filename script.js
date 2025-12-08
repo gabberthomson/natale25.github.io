@@ -6,7 +6,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const startGameButton = document.getElementById('start-game-button');
     const colorButtons = document.querySelectorAll('.color-button');
     
-    // Audio (Safe mode)
+    // Configurazione Audio
     const getAudio = (id) => document.getElementById(id);
     const sounds = {
         beep: getAudio('beep-sound'),
@@ -15,25 +15,25 @@ document.addEventListener('DOMContentLoaded', () => {
         bell: getAudio('bell-sound')
     };
     
+    // Variabili di stato
     let countdownInterval = null; 
     const colorToBtnId = { 'Rosso': 'btn-red', 'Verde': 'btn-green', 'Blu': 'btn-blue' };
     const COLORS = ['Rosso', 'Verde', 'Blu'];
     
-    // CONFIGURAZIONE GIOCO AGGIORNATA
+    // CONFIGURAZIONE GIOCO
     const MIN_WINS = 3;                 
     const WIN_KEY = "1520";             
     const FAIL_KEY = "2202";            
     const MAX_ROUNDS = 5;           
-    
-    // NUOVA LOGICA: Tempo fisso e lunghezza sequenza variabile
-    const FIXED_TIME_MS = 3000; // Sempre 3 secondi
-    const PATTERN_LENGTHS = [3, 4, 4, 5, 5]; // Lunghezza per round 1, 2, 3, 4, 5
+    const FIXED_TIME_MS = 3000; 
+    const PATTERN_LENGTHS = [3, 3, 4, 4, 5]; 
 
     let requiredPattern = [];
     let userAttempt = [];
     let gameActive = false;
     let roundsLeft = MAX_ROUNDS; 
     let successCount = 0;               
+    let isAudioUnlocked = false; // Flag per evitare sblocchi multipli
 
     // --- FUNZIONI UTILI ---
 
@@ -41,10 +41,13 @@ document.addEventListener('DOMContentLoaded', () => {
         try {
             const sound = sounds[name];
             if (sound) {
+                // Se è già in riproduzione, riavvolgilo
                 sound.currentTime = 0;
                 const playPromise = sound.play();
                 if (playPromise !== undefined) {
-                    playPromise.catch(() => {});
+                    playPromise.catch(e => {
+                        // console.log("Errore riproduzione:", e);
+                    });
                 }
             }
         } catch (e) {}
@@ -54,28 +57,39 @@ document.addEventListener('DOMContentLoaded', () => {
         if (navigator.vibrate) navigator.vibrate(50); 
     }
     
-    function unlockMedia() {
+    /**
+     * TRUCCO PER ANDROID:
+     * Riproduce tutti i suoni a volume 0 o muto appena si tocca il pulsante.
+     * Questo dice al browser: "L'utente ha autorizzato questi suoni".
+     */
+    function forceUnlockAudio() {
+        if(isAudioUnlocked) return; // Fallo solo una volta
+        
         triggerHapticFeedback();
+
         Object.values(sounds).forEach(sound => {
             if(sound) {
-                try {
-                    sound.volume = 0;
-                    sound.play().then(() => {
-                        sound.pause();
-                        sound.currentTime = 0;
-                        sound.volume = 1;
-                    }).catch(() => {});
-                } catch(e){}
+                // Usa muted = true invece di volume 0 per compatibilità migliore
+                sound.muted = true; 
+                sound.play().then(() => {
+                    sound.pause();
+                    sound.currentTime = 0;
+                    sound.muted = false; // Riattiva l'audio per dopo
+                }).catch(e => {
+                    console.log("Unlock fallito per un suono:", e);
+                });
             }
         });
+        isAudioUnlocked = true;
     }
     
     function startCountdownBeeps(limitMs) {
         stopCountdownBeeps(); 
-        const totalBeeps = 5; // Beep totali nei 3 secondi
+        const totalBeeps = 5; 
         const intervalDuration = limitMs / (totalBeeps - 1);
         let beepsLeft = totalBeeps;
         
+        // Primo beep immediato
         playSound('beep');
         beepsLeft--;
 
@@ -104,7 +118,6 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // --- LOGICA GIOCO ---
 
-    // MODIFICATA: Accetta lunghezza variabile
     function generatePattern(length) {
         let p = [];
         for (let i = 0; i < length; i++) {
@@ -123,7 +136,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 btn.classList.add('flash');
                 playSound('ding');
             }, delay);
-            delay += 600; // Leggermente più veloce visto che le sequenze sono lunghe
+            delay += 600; 
             setTimeout(() => btn.classList.remove('flash'), delay);
             delay += 200; 
         });
@@ -131,12 +144,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function startGame() {
-        unlockMedia(); 
+        // Chiamiamo unlock anche qui per sicurezza
+        forceUnlockAudio();
+
         if (roundsLeft <= 0) { checkEndState(); return; }
 
-        const currentRoundIdx = MAX_ROUNDS - roundsLeft; // 0, 1, 2, 3, 4
-        
-        // Logica nuova: Lunghezza basata sul round, Tempo fisso
+        const currentRoundIdx = MAX_ROUNDS - roundsLeft; 
         const currentPatternLength = PATTERN_LENGTHS[currentRoundIdx];
         const limitMs = FIXED_TIME_MS; 
         
@@ -171,7 +184,6 @@ document.addEventListener('DOMContentLoaded', () => {
                         const color = btn.dataset.color;
                         if (color === requiredPattern[userAttempt.length]) {
                             userAttempt.push(color);
-                            // Se sequenza completata
                             if (userAttempt.length === requiredPattern.length) {
                                 clearTimeout(failTimer); 
                                 handleWin();
@@ -224,27 +236,34 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
     
-    // MODIFICATA: Mostra PASSWORD e nasconde successi
     function checkEndState() {
         if(photo) photo.style.opacity = '1'; 
         startGameButton.style.display = 'none'; 
         
-        // Scrive PASSWORD sopra
         feedbackMessage.textContent = "PASSWORD";
         feedbackMessage.style.fontSize = "3vh"; 
         
-        // Scrive il codice sotto
         patternDisplay.textContent = (successCount >= MIN_WINS) ? WIN_KEY : FAIL_KEY;
     }
 
+    // --- EVENT LISTENERS ---
+
     if(startGameButton) {
+        // Aggiungiamo il listener 'touchstart' specificamente per sbloccare l'audio PRIMA di tutto
+        startGameButton.addEventListener('touchstart', () => {
+            forceUnlockAudio();
+        }, { passive: false });
+
         startGameButton.addEventListener('click', startGame);
-        startGameButton.addEventListener('touchstart', (e) => {
-            e.preventDefault();
+        
+        // Fallback per touch se il click ritarda
+        startGameButton.addEventListener('touchend', (e) => {
+            e.preventDefault(); // Previene il doppio firing con click
             startGame();
         });
     }
 
+    // Supporto touch reattivo per i colori
     colorButtons.forEach(btn => {
         btn.addEventListener('touchstart', (e) => {
             e.preventDefault(); 
